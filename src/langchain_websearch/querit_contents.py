@@ -3,10 +3,18 @@ Querit Contents backend implementation.
 """
 
 import os
-import requests
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Union
 
-from .core import ContentMeta, ContentResult
+import requests
+
+from .core import (
+    ContentMeta,
+    ContentResult,
+    ContentStatus,
+    ContentsResponse,
+    _read_response,
+)
+from .options import ContentsOptions
 
 
 class QueritContentsBackend:
@@ -30,9 +38,25 @@ class QueritContentsBackend:
         format: str = "markdown",
         crawl_timeout: int = 10,
         extras_meta: bool = False,
+        *,
+        options: Optional[Union[ContentsOptions, Dict[str, Any]]] = None,
         **kwargs: Any,
     ) -> List[ContentResult]:
-        """Fetch page content for the given URLs using Querit Contents API."""
+        """Return fetched pages as a list, including identified crawl failures."""
+        return self.fetch_response(
+            urls, format, crawl_timeout, extras_meta, options=options
+        ).results
+
+    def fetch_response(
+        self,
+        urls: List[str],
+        format: str = "markdown",
+        crawl_timeout: int = 10,
+        extras_meta: bool = False,
+        *,
+        options: Optional[Union[ContentsOptions, Dict[str, Any]]] = None,
+    ) -> ContentsResponse:
+        """Fetch pages with all crawl outcomes, request metadata and charge."""
         # Validate the input shape before the credential check, so a bad URL list
         # is not reported as a missing key.
         if not urls:
@@ -44,6 +68,14 @@ class QueritContentsBackend:
                 f"Querit Contents API accepts at most {self.MAX_URLS} URLs."
             )
 
+        if format not in ("text", "markdown", "html"):
+            raise ValueError("format must be text, markdown or html.")
+        if type(crawl_timeout) is not int or not 1 <= crawl_timeout <= 60:
+            raise ValueError("crawl_timeout must be an integer from 1 to 60 seconds.")
+
+        settings = ContentsOptions.model_validate(
+            options if options is not None else {}
+        )
         if not self.validate_credentials():
             raise ValueError(
                 "Querit API key not found. "
@@ -61,6 +93,7 @@ class QueritContentsBackend:
             "format": format,
             "crawlTimeout": crawl_timeout,
             "extrasMeta": extras_meta,
+            **settings.model_dump(by_alias=True, exclude_none=True),
         }
 
         # requests applies a single scalar to both the connect and the read
@@ -72,20 +105,22 @@ class QueritContentsBackend:
             json=payload,
             timeout=(self.CONNECT_TIMEOUT, crawl_timeout * len(urls) + 30),
         )
-        response.raise_for_status()
+        return self._parse(_read_response(response))
 
-        return self._parse(response.json())
-
-    def _parse(self, data: Dict[str, Any]) -> List[ContentResult]:
-        """Merge the separate results/statuses arrays into ContentResult items."""
-        # Content and success/failure arrive in two separate arrays that are
-        # correlated by id, so join on id rather than on list position. Entries
-        # without an id are skipped rather than collapsed onto a shared "" key,
-        # which would attribute one entry's status to unrelated results.
-        status_by_id = {
-            str(item.get("id")): self._normalise_status(item.get("status"))
+    def _parse(self, data: Dict[str, Any]) -> ContentsResponse:
+        """Parse pages and preserve crawl outcomes that have no matching page."""
+        statuses = [
+            ContentStatus(
+                id=str(item["id"]) if item.get("id") else None,
+                status=self._normalise_status(item.get("status")),
+            )
             for item in data.get("statuses") or []
-            if item.get("id")
+        ]
+
+        # Content and success/failure arrive in two separate arrays that are
+        # correlated by id. Preserve unidentified statuses separately.
+        status_by_id = {
+            item.id: item.status for item in statuses if item.id is not None
         }
 
         results: List[ContentResult] = []
@@ -102,6 +137,7 @@ class QueritContentsBackend:
                     content=item.get("content") or "",
                     status=status_by_id.get(item_id, "unknown"),
                     meta=self._parse_meta(item.get("extrasMeta")),
+                    highlights=item.get("highlights"),
                 )
             )
 
@@ -113,7 +149,14 @@ class QueritContentsBackend:
                     ContentResult(id=item_id, url="", content="", status=status)
                 )
 
-        return results
+        return ContentsResponse.model_validate(
+            {
+                **data,
+                "results": results,
+                "statuses": statuses,
+                "search_time": data.get("searchTime"),
+            }
+        )
 
     @classmethod
     def _normalise_status(cls, value: Any) -> str:
