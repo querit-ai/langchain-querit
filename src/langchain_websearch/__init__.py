@@ -19,7 +19,7 @@ from .options import ContentsOptions, HighlightOptions, SearchOptions, SearchRan
 from .querit_contents import QueritContentsBackend
 from .querit_search import QueritSearchBackend
 
-__version__ = "0.0.3"
+__version__ = "0.0.4"
 __all__ = [
     "WebSearchTool",
     "SearchResult",

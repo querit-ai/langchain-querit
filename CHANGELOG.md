@@ -7,17 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-07
+
 ### Added
 
-- Search tool and backend options for filters, ranking, highlights, Markdown,
-  and length-limited page text. Contents supports text limits and highlights.
+- Search tool and backend options for filters, ranking preferences, highlights,
+  Enterprise Markdown, and length-limited page text. Contents supports text
+  limits and highlights.
 - `search_response()` and `fetch_response()` expose request metadata, optional
-  charges, and enriched results. The Contents response includes all crawl statuses.
+  charges, and additional result fields. `fetch_response()` retains crawl statuses
+  even when the API omits their IDs.
 
 ### Fixed
 
 - Search sends the requested result count to Querit and accepts up to 100.
-- Both backends surface request-level errors reported in the JSON response.
+- Both backends raise `requests.HTTPError` for a failing Querit `error_code`
+  even when the HTTP status is 200.
 
 ## [0.0.3] - 2026-07-31
 
@@ -93,5 +98,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial public release: `WebSearchTool` and `QueritSearchBackend` wrapping the
   Querit Search API (`POST /v1/search`).
 
+[Unreleased]: https://github.com/querit-ai/langchain-querit/compare/v0.0.4...HEAD
+[0.0.4]: https://github.com/querit-ai/langchain-querit/compare/v0.0.3...v0.0.4
 [0.0.3]: https://github.com/querit-ai/langchain-querit/releases/tag/v0.0.3
 [0.0.2]: https://github.com/querit-ai/langchain-querit/releases/tag/v0.0.2
