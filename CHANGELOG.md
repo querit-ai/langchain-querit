@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Search tool and backend options for filters, ranking, highlights, Markdown,
+  and length-limited page text. Contents supports text limits and highlights.
+- `search_response()` and `fetch_response()` expose request metadata, optional
+  charges, and enriched results. The Contents response includes all crawl statuses.
+
+### Fixed
+
+- Search sends the requested result count to Querit and accepts up to 100.
+- Both backends surface request-level errors reported in the JSON response.
+
 ## [0.0.3] - 2026-07-31
 
 ### Added

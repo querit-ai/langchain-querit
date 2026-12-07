@@ -48,13 +48,18 @@ print(results)
 ```python
 from langchain_websearch import WebSearchTool
 
-# Configure with specific parameters
 search_tool = WebSearchTool(
-    num_results=5  # Number of results to return
+    num_results=5,
+    options={
+        "need_content": True,
+        "content_max_chars": 1200,
+        "highlights": {"query": "release changes", "max_characters": 250},
+        "filters": {"timeRange": {"date": "w1"}},
+        "rank": {"preference": "freshness"},
+    },
 )
 
-# Use with custom query
-results = search_tool.invoke("machine learning tutorials")
+results = search_tool.invoke("Recent Python releases and their changes")
 print(results)
 ```
 
@@ -88,6 +93,10 @@ contents_tool = WebContentsTool(
     format="markdown",   # "text" | "markdown" | "html"
     crawl_timeout=10,    # per-page crawl timeout in seconds, 1-60
     extras_meta=True,    # also return title / site name / publish time
+    options={
+        "content_max_chars": 2000,
+        "highlights": {"query": "console API changes", "max_characters": 250},
+    },
 )
 
 results = contents_tool.invoke({
@@ -126,27 +135,42 @@ tools = [WebSearchTool(num_results=5), WebContentsTool(extras_meta=True)]
 
 ### Structured Access
 
-For programmatic use, the backend returns `ContentResult` objects instead of a
-formatted string:
+Use the backends to search for URLs, fetch selected pages, and inspect request
+metadata. `search_response()` and `fetch_response()` return typed responses with
+their results, request ID, timing, and optional cost. The `search()` and `fetch()`
+methods return lists of result objects.
 
 ```python
-from langchain_websearch import QueritContentsBackend
+from langchain_websearch import QueritContentsBackend, QueritSearchBackend
 
-backend = QueritContentsBackend()
-for result in backend.fetch(["https://example.com"], extras_meta=True):
-    print(result.status, result.url, len(result.content))
-    if result.meta:
-        print(result.meta.title, result.meta.site_name)
+search = QueritSearchBackend().search_response("Python release notes", num_results=5)
+urls = [result.link for result in search.results if result.link][:3]
+
+if urls:
+    pages = QueritContentsBackend().fetch_response(
+        urls, extras_meta=True, options={"content_max_chars": 2000}
+    )
+    for page in pages.results:
+        print(page.status, page.url, page.content)
+    print(pages.statuses)
+    if pages.cost is not None:
+        print(pages.cost.currency, pages.cost.total)
 ```
+
+When the API reports a charge, `cost.total` is a `Decimal`. A value of zero is a
+reported zero charge, and `cost is None` means the charge is unavailable. Contents
+also retains crawl statuses without IDs so callers can see failures whose URL
+cannot be determined from the response.
 
 ### Error Behavior
 
-Request-level failures raise instead of being returned as text, so callers and
-tests can tell success from failure:
+The backend methods and `WebContentsTool` raise request-level failures. The
+`WebSearchTool` formats them as `Search failed: ...`.
 
 - Missing API key, empty `urls`, or more than 10 URLs → `ValueError` (no HTTP request sent)
 - Invalid `format` → `pydantic.ValidationError`
 - HTTP 401 / 400 / 429 / 5xx → `requests.HTTPError`
+- Querit response `error_code` indicating failure → `requests.HTTPError`
 - A single URL that cannot be crawled → not an exception; that entry gets `status="failed"`
 
 ## 🧪 Testing
@@ -171,15 +195,21 @@ export QUERIT_API_KEY="your-querit-api-key" && python3 tests/test_basic.py
 
 ### WebSearchTool Parameters
 
-- `num_results`: Number of results to return (default: 10, range: 1-50)
+- `num_results`: Maximum number of results requested from Querit (default: 10, range: 1-100)
 - `region`: Search region/language (default: "en-US", currently not used)
 - `safe_search`: Enable safe search filtering (default: True, currently not used)
+- `options` accepts `need_content`, `need_markdown`, `content_max_chars`, `highlights`, `filters`, `rank`, `offset` and the deprecated `chunks_per_doc`.
+- `need_content` requests plain-text sentences, and `content_max_chars` from 1 to 1,000,000 limits those sentences per result. `need_markdown` requests Enterprise Markdown fields independently of `need_content`.
+- Use `highlights=True` for automatic passages or supply a `query` and `max_characters` from 100 to 8,000 per passage. Use Querit's JSON field names inside `filters`, including `sites`, `timeRange`, `geo`, `languages`, `vertical` and `resourceTags`.
+- `rank` accepts `{"preference": "relevance"}` or `{"preference": "freshness"}`. For code search, omit `rank` and use `offset` to paginate where applicable. See the [Querit Search reference](https://www.querit.ai/en/docs/reference/post-for-coding-agents).
 
 ### WebContentsTool Parameters
 
 - `format`: Output format, one of `"text"`, `"markdown"`, `"html"` (default: `"markdown"`)
 - `crawl_timeout`: Per-page crawl timeout in seconds (default: 10, range: 1-60)
 - `extras_meta`: Return title, site name, site icon and publish time (default: False)
+- `options.content_max_chars` caps returned text at 1 to 1,000,000 Unicode code points per URL. Omit it for the full available content.
+- `options.highlights` accepts a `query` and a `max_characters` budget from 100 to 8,000 across that URL's passages. See the [Querit Contents reference](https://www.querit.ai/en/docs/reference/contents-for-coding-agents).
 
 ## 📚 Documentation
 

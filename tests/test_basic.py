@@ -4,11 +4,17 @@ No mocks, directly testing Querit API calls in real environment.
 """
 
 import os
-import sys
-import time
 import signal
-from threading import Timer
+import time
+from unittest.mock import patch
+
+import pytest
+
 from langchain_websearch import WebSearchTool
+
+requires_api_key = pytest.mark.skipif(
+    not os.getenv("QUERIT_API_KEY"), reason="Requires a live Querit API key"
+)
 
 
 class TimeoutException(Exception):
@@ -28,7 +34,7 @@ def check_api_key():
     api_key = os.getenv("QUERIT_API_KEY")
 
     if api_key:
-        print(f"✓ Found API key: {api_key[:8]}...{api_key[-4:]}")
+        print("✓ API key is configured")
         return True
     else:
         print("⚠️  QUERIT_API_KEY environment variable not found")
@@ -37,6 +43,7 @@ def check_api_key():
         return False
 
 
+@requires_api_key
 def test_api_key_only_no_query(timeout_seconds=10):
     """Test API key only, no query passed"""
     print("\n🧪 Testing: WebSearchTool with API key only, no query")
@@ -47,11 +54,7 @@ def test_api_key_only_no_query(timeout_seconds=10):
 
     if not api_key:
         print("⚠️  QUERIT_API_KEY environment variable not set")
-        print("Will use test key for this test")
-        api_key = "test-key-only-12345"
-        os.environ["QUERIT_API_KEY"] = api_key
-
-    print(f"🔑 Using API key: {api_key[:8]}...{api_key[-4:]}")
+        return False
 
     try:
         # Create tool instance
@@ -146,6 +149,7 @@ def test_api_key_only_no_query(timeout_seconds=10):
         return False
 
 
+@requires_api_key
 def test_websearchtool_with_queries():
     """Test WebSearchTool with various queries"""
     print("\n🧪 Testing: WebSearchTool with various queries")
@@ -220,7 +224,7 @@ def test_websearchtool_with_queries():
 
                 # Add delay between queries to avoid API rate limiting
                 if i < len(test_queries):
-                    print(f"⏸️  Waiting 1 second before next query...")
+                    print("⏸️  Waiting 1 second before next query...")
                     time.sleep(1)
 
             except Exception as e:
@@ -241,91 +245,11 @@ def test_websearchtool_with_queries():
 
 
 def test_no_token():
-    """Test WebSearchTool without API token"""
-    print("\n🧪 Testing: WebSearchTool without API token")
-    print("=" * 60)
-
-    # Save original key if exists
-    original_key = os.getenv("QUERIT_API_KEY")
-
-    try:
-        # Remove API key
-        if "QUERIT_API_KEY" in os.environ:
-            del os.environ["QUERIT_API_KEY"]
-
-        print("📋 Test scenario:")
-        print("✓ No API key set")
-        print("✓ Will attempt to initialize and use WebSearchTool")
-
-        try:
-            # Initialize tool
-            print("\n🔄 Initializing WebSearchTool without API key...")
-            tool = WebSearchTool()
-
-            # Set timeout
-            signal.signal(signal.SIGALRM, timeout_handler)
-            signal.alarm(10)  # 10 second timeout
-
-            try:
-                print("\n⏳ Attempting search without API key...")
-                start_time = time.time()
-
-                result = tool._run("test query")
-
-                elapsed_time = time.time() - start_time
-                signal.alarm(0)  # Cancel timeout
-
-                print(f"✅ Request completed - Time: {elapsed_time:.2f} seconds")
-                print(f"📏 Result length: {len(result)} characters")
-
-                print("\n📄 Response:")
-                print("-" * 50)
-                print(result)
-                print("-" * 50)
-
-                # Analyze response
-                if "Querit API key not found" in result:
-                    print("\n🔍 Analysis: Correct error message returned")
-                    print("✓ WebSearchTool properly handles missing API key")
-                else:
-                    print("\n⚠️ Analysis: Unexpected response")
-                    print(f"Response: {result[:200]}")
-
-            except TimeoutException:
-                signal.alarm(0)
-                print("\n⏰ Request timed out (10 seconds)")
-                print("✓ System remained stable during timeout")
-
-            except Exception as e:
-                print(f"\n❌ Search failed with exception: {e}")
-                import traceback
-
-                traceback.print_exc()
-
-        except Exception as e:
-            print(f"\n❌ Initialization failed with exception: {e}")
-            import traceback
-
-            traceback.print_exc()
-
-        print("\n✅ Verification points:")
-        print("1. ✅ System handles initialization without API key")
-        print("2. ✅ Returns appropriate error for missing API key")
-        print("3. ✅ No crashes or unexpected behavior")
-
-        return True
-
-    except Exception as e:
-        print(f"\n❌ Test failed: {e}")
-        import traceback
-
-        traceback.print_exc()
-        return False
-
-    finally:
-        # Restore original key
-        if original_key:
-            os.environ["QUERIT_API_KEY"] = original_key
+    """Report missing credentials through the public tool entry point."""
+    with patch.dict(os.environ):
+        os.environ.pop("QUERIT_API_KEY", None)
+        result = WebSearchTool().invoke("test query")
+    assert "Querit API key not found" in result
 
 
 def main():

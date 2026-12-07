@@ -3,10 +3,12 @@ Querit Search backend implementation.
 """
 
 import os
-import requests
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from .core import SearchResult
+import requests
+
+from .core import SearchResponse, SearchResult, _read_response
+from .options import SearchOptions
 
 
 class QueritSearchBackend:
@@ -21,8 +23,29 @@ class QueritSearchBackend:
         """Validate Querit API credentials."""
         return bool(self.api_key)
 
-    def search(self, query: str, num_results: int = 10, **kwargs) -> List[SearchResult]:
-        """Perform search using Querit Search API."""
+    def search(
+        self,
+        query: str,
+        num_results: int = 10,
+        *,
+        options: Optional[Union[SearchOptions, Dict[str, Any]]] = None,
+        **kwargs: Any,
+    ) -> List[SearchResult]:
+        """Return Search results as a list."""
+        return self.search_response(query, num_results, options=options).results
+
+    def search_response(
+        self,
+        query: str,
+        num_results: int = 10,
+        *,
+        options: Optional[Union[SearchOptions, Dict[str, Any]]] = None,
+    ) -> SearchResponse:
+        """Run Search and return the results, request ID, timing and charge."""
+        if type(num_results) is not int or not 1 <= num_results <= 100:
+            raise ValueError("num_results must be an integer from 1 to 100.")
+
+        settings = SearchOptions.model_validate(options if options is not None else {})
         if not self.validate_credentials():
             raise ValueError(
                 "Querit API key not found. "
@@ -31,31 +54,35 @@ class QueritSearchBackend:
 
         headers = {
             "Accept": "application/json",
+            "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
 
-        payload = {"query": query}
+        payload = {
+            "query": query,
+            "count": num_results,
+            **settings.model_dump(by_alias=True, exclude_none=True),
+        }
 
         response = requests.post(
             self.BASE_URL, headers=headers, json=payload, timeout=30
         )
-        response.raise_for_status()
-
-        data = response.json()
-
-        results = []
-
-        if "results" in data and "result" in data["results"]:
-            for i, item in enumerate(data["results"]["result"]):
-                result = SearchResult(
-                    title=item.get("title", ""),
-                    link=item.get("url", ""),
-                    snippet=item.get("snippet", ""),
-                    display_link=item.get("site_name", ""),
-                    position=i + 1,
-                )
-                results.append(result)
-
-        return results[
-            :num_results
-        ]  # Ensure we return only requested number of results
+        data = _read_response(response)
+        items = (data.get("results") or {}).get("result") or []
+        results = [
+            SearchResult(
+                title=item.get("title") or "",
+                link=item.get("url") or "",
+                snippet=item.get("snippet") or "",
+                display_link=item.get("site_name") or "",
+                position=position,
+                page_age=item.get("page_age"),
+                site_icon=item.get("site_icon"),
+                sentence=item.get("sentence"),
+                highlights=item.get("highlights"),
+                snippet_markdown=item.get("snippet_markdown"),
+                content_markdown=item.get("content_markdown"),
+            )
+            for position, item in enumerate(items[:num_results], start=1)
+        ]
+        return SearchResponse.model_validate({**data, "results": results})

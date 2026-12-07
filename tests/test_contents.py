@@ -5,9 +5,11 @@ Tests that hit the real API are skipped when QUERIT_API_KEY is not set.
 """
 
 import os
+from decimal import Decimal
 from unittest.mock import patch
 
 import pytest
+import requests
 from pydantic import ValidationError
 
 from langchain_websearch import (
@@ -87,7 +89,7 @@ def test_status_joined_by_id_not_by_position():
         ],
     }
 
-    results = backend._parse(payload)
+    results = backend._parse(payload).results
 
     assert [(r.url, r.status) for r in results] == [
         (GOOD_URL, "success"),
@@ -106,7 +108,7 @@ def test_status_only_id_is_not_dropped():
         ],
     }
 
-    results = backend._parse(payload)
+    results = backend._parse(payload).results
 
     assert len(results) == 2, "请求了 2 个 URL 就必须返回 2 条结果"
     assert [(r.id, r.status) for r in results] == [("1", "success"), ("2", "failed")]
@@ -128,7 +130,7 @@ def test_unusual_status_values_become_unknown():
         ],
     }
 
-    results = backend._parse(payload)
+    results = backend._parse(payload).results
 
     assert [r.status for r in results] == ["unknown", "unknown", "success"]
 
@@ -146,9 +148,10 @@ def test_result_without_id_does_not_inherit_foreign_status():
         "statuses": [{"status": "failed"}],
     }
 
-    results = backend._parse(payload)
+    response = backend._parse(payload)
 
-    assert [r.status for r in results] == ["unknown"]
+    assert [r.status for r in response.results] == ["unknown"]
+    assert [(item.id, item.status) for item in response.statuses] == [(None, "failed")]
 
 
 def test_payload_uses_the_documented_field_names():
@@ -170,6 +173,74 @@ def test_payload_uses_the_documented_field_names():
     assert kwargs["headers"]["Authorization"] == "Bearer dummy-key"
     # connect 超时要短，read 超时要随 URL 数量放大
     assert kwargs["timeout"] == (backend.CONNECT_TIMEOUT, 20 * 1 + 30)
+
+
+def test_contents_tool_sends_optional_fields_and_renders_outcomes(monkeypatch):
+    monkeypatch.setenv("QUERIT_API_KEY", "test-key")
+    tool = WebContentsTool(
+        options={
+            "content_max_chars": 500,
+            "highlights": {"query": "evidence", "max_characters": 200},
+        }
+    )
+    payload = {
+        "results": [
+            {
+                "id": "1",
+                "url": GOOD_URL,
+                "content": "Page text",
+                "highlights": ["Evidence"],
+            }
+        ],
+        "statuses": [{"status": "failed"}, {"id": "1", "status": "success"}],
+    }
+    with patch("langchain_websearch.querit_contents.requests.post") as post:
+        post.return_value.json.return_value = payload
+        output = tool.invoke({"urls": [GOOD_URL, BAD_URL]})
+
+    assert post.call_args.args == ("https://api.querit.ai/v1/contents",)
+    assert post.call_args.kwargs["json"] == {
+        "urls": [GOOD_URL, BAD_URL],
+        "format": "markdown",
+        "crawlTimeout": 10,
+        "extrasMeta": False,
+        "contentMaxChars": 500,
+        "highlights": {"query": "evidence", "maxCharacters": 200},
+    }
+    assert f"{GOOD_URL}  [success]" in output
+    assert "Evidence" in output
+    assert "Crawl statuses without IDs: failed." in output
+
+
+def test_contents_response_distinguishes_missing_cost_from_zero():
+    backend = QueritContentsBackend(api_key="test-key")
+    payload = {"results": [], "statuses": [], "search_id": 41, "searchTime": 0}
+    with patch("langchain_websearch.querit_contents.requests.post") as post:
+        post.return_value.json.side_effect = [
+            payload,
+            {**payload, "cost": {"currency": "USD", "total": 0}},
+        ]
+        unreported = backend.fetch_response([GOOD_URL])
+        free = backend.fetch_response([GOOD_URL])
+
+    assert unreported.cost is None
+    assert free.cost.total == Decimal("0")
+    assert free.search_id == 41
+    assert free.search_time == 0
+
+
+def test_contents_raises_on_request_level_error_in_successful_http():
+    backend = QueritContentsBackend(api_key="test-key")
+    with patch("langchain_websearch.querit_contents.requests.post") as post:
+        post.return_value.json.return_value = {
+            "error_code": 403,
+            "error_msg": "Contents subscription required",
+            "search_id": 44,
+        }
+        with pytest.raises(
+            requests.HTTPError, match="subscription required.*search_id=44"
+        ):
+            backend.fetch([GOOD_URL])
 
 
 def test_format_results_marks_failures():
