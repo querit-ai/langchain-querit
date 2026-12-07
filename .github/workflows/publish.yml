@@ -3,18 +3,29 @@ name: Publish Python Package
 on:
   release:
     types: [published]
-  workflow_dispatch:  # Allow manual triggering
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to rebuild when retrying a publish
+        required: false
+        type: string
+
+env:
+  RELEASE_SOURCE_REF: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
 
 jobs:
   test:
     name: Test on Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    # Ubuntu 24.04 has builds for all supported Python versions in this matrix.
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ["3.9", "3.10", "3.11"]
 
     steps:
     - uses: actions/checkout@v4
+      with:
+        ref: ${{ env.RELEASE_SOURCE_REF }}
     
     - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@v5
@@ -86,7 +97,7 @@ jobs:
 
   deploy:
     name: Build and publish Python 🐍 distributions 📦 to PyPI
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [test]
     
     # Run on release, workflow_dispatch, or push to main branch
@@ -101,6 +112,8 @@ jobs:
     
     steps:
     - uses: actions/checkout@v4
+      with:
+        ref: ${{ env.RELEASE_SOURCE_REF }}
     
     - name: Set up Python 3.9
       uses: actions/setup-python@v5
@@ -122,6 +135,18 @@ jobs:
         fi
         echo "Extracted version: $VERSION"
         echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+    - name: Verify retry tag matches package version
+      if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+      env:
+        RELEASE_TAG: ${{ inputs.release_tag }}
+        PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        if [ "$RELEASE_TAG" != "v$PACKAGE_VERSION" ]; then
+          echo "The release tag must match the package version."
+          exit 1
+        fi
+        git rev-parse HEAD
     
     - name: Build distributions
       run: |
@@ -156,7 +181,7 @@ jobs:
 
   release-docs:
     name: Update documentation and release notes
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [deploy]
     if: github.event_name == 'release'
     
